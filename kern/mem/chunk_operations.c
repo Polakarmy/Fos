@@ -147,7 +147,7 @@ void* sys_sbrk(int numOfPages)
 	 * NOTES:
 	 * 	1) As in real OS, allocate pages lazily. While sbrk moves the segment break, pages are not allocated
 	 * 		until the user program actually tries to access data in its heap (i.e. will be allocated via the fault handler).
-	 * 	2) Allocating additional pages for a process’ heap will fail if, for example, the free frames are exhausted
+	 * 	2) Allocating additional pages for a processâ€™ heap will fail if, for example, the free frames are exhausted
 	 * 		or the break exceed the limit of the dynamic allocator. If sys_sbrk fails, the net effect should
 	 * 		be that sys_sbrk returns (void*) -1 and that the segment break and the process heap are unaffected.
 	 * 		You might have to undo any operations you have done so far in this case.
@@ -169,18 +169,25 @@ void allocate_user_mem(struct Env* e, uint32 virtual_address, uint32 size)
 	//Your code is here
 	//Comment the following line
 	//panic("allocate_user_mem() is not implemented yet...!!");
-	uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
+	if (size == 0)
+			return;
+
+		uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
 		uint32 end = ROUNDUP(virtual_address + size, PAGE_SIZE);
-		uint32 *page_table = NULL;
+		uint32 *ptr_table = NULL;
+		uint32 curPDX = 0xFFFFFFFF;
 
 		for (uint32 va = start; va < end; va += PAGE_SIZE)
 		{
-			if (page_table == NULL || PTX(va) == 0)
+			if (PDX(va) != curPDX)
 			{
-				if (get_page_table(e->env_page_directory, va, &page_table) == TABLE_NOT_EXIST)
-					page_table = (uint32 *)create_page_table(e->env_page_directory, va);
+				curPDX = PDX(va);
+				ptr_table = NULL;
+				get_page_table(e->env_page_directory, va, &ptr_table);
+				if (ptr_table == NULL)
+					ptr_table = create_page_table(e->env_page_directory, va);
 			}
-			page_table[PTX(va)] |= PERM_UHPAGE;
+			ptr_table[PTX(va)] |= PERM_UHPAGE;
 		}
 }
 
@@ -193,25 +200,46 @@ void free_user_mem(struct Env* e, uint32 virtual_address, uint32 size)
 	//Your code is here
 	//Comment the following line
 	//panic("free_user_mem() is not implemented yet...!!");
-	uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
+	if (size == 0)
+			return;
+
+		uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
 		uint32 end = ROUNDUP(virtual_address + size, PAGE_SIZE);
-		uint32 *page_table = NULL;
-		int table_exists = 0;
+		uint32 *ptr_table = NULL;
+		uint32 curPDX = 0xFFFFFFFF;
 
 		for (uint32 va = start; va < end; va += PAGE_SIZE)
 		{
-			pf_remove_env_page(e, va);
-			env_page_ws_invalidate(e, va);
-
-			if (page_table == NULL || PTX(va) == 0)
+			if (PDX(va) != curPDX)
 			{
-				table_exists = (get_page_table(e->env_page_directory, va, &page_table) == TABLE_IN_MEMORY);
-				if (!table_exists)
-					page_table = NULL;
+				curPDX = PDX(va);
+				ptr_table = NULL;
+				get_page_table(e->env_page_directory, va, &ptr_table);
 			}
-			if (table_exists && page_table != NULL)
-				page_table[PTX(va)] &= ~PERM_UHPAGE;
+			if (ptr_table == NULL)
+				continue;
+
+			uint32 entry = ptr_table[PTX(va)];
+
+			if ((entry & PERM_PRESENT) || (entry & 0xFFFFF000))
+			{
+				env_page_ws_invalidate(e, va);
+				if (ptr_table[PTX(va)] & 0xFFFFF000)
+					unmap_frame(e->env_page_directory, va);
+			}
+
+			if (e->nPageOut != 0)
+				pf_remove_env_page(e, va);
+
+			if (entry != 0)
+			{
+				ptr_table[PTX(va)] = 0;
+				tlb_invalidate(e->env_page_directory, (void *)va);
+			}
 		}
+
+		if (LIST_SIZE(&(e->page_WS_active_list)) + LIST_SIZE(&(e->page_WS_second_list)) < e->page_WS_max_size)
+			e->page_last_WS_element = NULL;
 }
 
 //=====================================
